@@ -1,8 +1,8 @@
 {
-  "name": "@foxreis/tizentube",
-  "appName": "TizenTube",
+  "name": "tizentube-resume-fix",
+  "appName": "TizenTube (resume fix)",
   "version": "1.15.2",
-  "description": "TizenTube is an ad-free and sponsor-free solution for your favourite streaming website on your Tizen (Samsung) TVs.",
+  "description": "TizenTube with a fix for videos freezing after switching apps on Tizen 5 TVs (unofficial fork).",
   "packageType": "mods",
   "websiteURL": "https://youtube.com/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8085%2Fdial%2Fapps%2FYouTube",
   "main": "dist/userScript.js",
@@ -19,7 +19,7 @@
     "MediaTrackPrevious"
   ],
   "repository": {
-    "url": "https://github.com/reisxd/TizenTube"
+    "url": "https://github.com/tomasbanys/TizenTube"
   },
   "license": "GPL-3.0-only"
 }

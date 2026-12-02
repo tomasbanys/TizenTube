@@ -1,0 +1,57 @@
+name: Build TizenBrew module
+
+# Builds dist/userScript.js and dist/service.js from this branch and publishes them,
+# with package.json, to the `module` branch. TizenBrew loads that branch at a pinned
+# commit: gh/<owner>/TizenTube@<module commit>.
+
+on:
+  push:
+    branches: [resume-fix]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build the userscript
+        working-directory: mods
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build the DIAL service
+        working-directory: service
+        run: |
+          npm ci
+          npx rollup -c rollup.config.js
+
+      - name: Publish to the module branch
+        run: |
+          set -euo pipefail
+          test -s dist/userScript.js && test -s dist/service.js
+          SRC_SHA="$(git rev-parse --short HEAD)"
+          OUT="$(mktemp -d)"
+          mkdir -p "$OUT/dist"
+          cp package.json LICENSE "$OUT/"
+          cp dist/userScript.js dist/service.js "$OUT/dist/"
+          printf 'Built from %s@%s by GitHub Actions run %s.\nSource: https://github.com/%s/tree/%s\n' \
+            "$GITHUB_REPOSITORY" "$SRC_SHA" "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > "$OUT/BUILD.txt"
+          (cd "$OUT/dist" && sha256sum userScript.js service.js) >> "$OUT/BUILD.txt"
+          cd "$OUT"
+          git init -q -b module
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "module build of ${SRC_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" module
+          echo "### TizenBrew module" >> "$GITHUB_STEP_SUMMARY"
+          echo "gh/${GITHUB_REPOSITORY}@$(git rev-parse --short=12 HEAD)" >> "$GITHUB_STEP_SUMMARY"
