@@ -4,10 +4,17 @@
 // working but the video stays frozen or black until TizenBrew is restarted
 // (reisxd/TizenTube #65, #117). Backing out of the video before switching avoids it.
 //
-// So, when the page is hidden with a video open: remember the video and the second
-// it was at, and leave the player (as backing out does). When the page is shown
-// again: open the same video at that second, which builds a fresh player. If it
-// still does not play within a few seconds, reload the page and open it there.
+// While a video plays, remember it and the second it is at. When the page comes back
+// from the background, leave the player and open the same video at that second, which
+// builds a fresh player. If it still does not play within a few seconds, reload the
+// page and open it there.
+//
+// "Back from the background" is detected several ways, because on some TVs the page
+// gets no visibilitychange at all: visibility/webkit visibility, pagehide/pageshow,
+// blur/focus, freeze/resume, and a heartbeat that notices the page was suspended.
+//
+// TEST BUILD: while the setting is on, a small panel in the top-left corner lists what
+// the page saw, so a test on the TV shows which step failed.
 //
 // Off by default: Settings -> Video player -> "Keep playing after switching apps".
 
@@ -15,14 +22,52 @@ import { configRead } from '../config.js';
 import resolveCommand from '../resolveCommand.js';
 
 const PENDING_KEY = 'tt-resume-fix-pending';
+const LOG_KEY = 'tt-resume-fix-log';
 const STALL_MS = 6000;
 const PENDING_MAX_AGE_MS = 10 * 60 * 1000;
+const GAP_MS = 4000;          // heartbeat silent this long: the page was suspended
+const HEARTBEAT_MS = 1000;
 
-let saved = null;        // { command, time } of the video open when the page was hidden
-let checkTimer = null;
+let lastWatch = null;         // { command, time } of the video last seen playing
+let away = false;             // an event said the page went to the background
+let lastBeat = Date.now();
+let lastReturnAt = 0;
+let busy = false;             // a reopen is in progress
+let stallTimer = null;
 
-function log(...args) { console.info('[TizenTube resume]', ...args); }
+const enabled = () => configRead('enableResumeFix') === true;
 
+// ---------- on-screen log (test build) ----------
+let panel = null;
+let panelTimer = null;
+function readLog() {
+    try { return JSON.parse(window.localStorage[LOG_KEY] || '[]'); } catch (e) { return []; }
+}
+function log(text) {
+    console.info('[TizenTube resume]', text);
+    if (!enabled()) return;
+    const d = new Date();
+    const stamp = `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+    const lines = readLog().concat(`${stamp} ${text}`).slice(-14);
+    try { window.localStorage[LOG_KEY] = JSON.stringify(lines); } catch (e) { }
+    showPanel(lines);
+}
+function showPanel(lines) {
+    if (!document.body) return;
+    if (!panel) {
+        panel = document.createElement('div');
+        panel.style.cssText = 'position:fixed;left:24px;top:24px;z-index:2147483647;max-width:46vw;' +
+            'padding:10px 14px;background:rgba(0,0,0,.82);color:#9f9;font:16px/1.35 monospace;' +
+            'white-space:pre;border-radius:8px;pointer-events:none';
+        document.body.appendChild(panel);
+    }
+    panel.textContent = 'TizenTube resume fix (test)\n' + lines.join('\n');
+    panel.style.display = 'block';
+    clearTimeout(panelTimer);
+    panelTimer = setTimeout(() => { if (panel) panel.style.display = 'none'; }, 20000);
+}
+
+// ---------- player helpers ----------
 function playerService() {
     if (!window._yttv) return null;
     const mappings = Object.values(window._yttv).find(a => a && a.mappings);
@@ -35,7 +80,7 @@ function playerOpen() {
 }
 
 /** The watch command for the open video, starting at `time` seconds. */
-function currentWatchCommand(time) {
+function watchCommand(time) {
     const service = playerService();
     const config = service && service.loadedPlaybackConfig;
     if (!config || !config.watchEndpoint || !config.watchEndpoint.videoId) return null;
@@ -48,62 +93,102 @@ function currentWatchCommand(time) {
     };
 }
 
-function open(command) {
-    log('reopening', command.watchEndpoint.videoId, 'at', command.watchEndpoint.startTimeSeconds);
-    resolveCommand(command);
+function describe(command) {
+    return `${command.watchEndpoint.videoId}@${command.watchEndpoint.startTimeSeconds}s`;
+}
+
+// ---------- remember the playing video ----------
+function remember() {
+    if (document.hidden || busy || !playerOpen()) return;
+    const video = document.querySelector('video');
+    if (!video || video.paused || video.ended) return;
+    const time = Number(video.currentTime);
+    if (!Number.isFinite(time) || time <= 0) return;
+    const command = watchCommand(time);
+    if (command) lastWatch = { command, time };
+}
+
+// ---------- going away / coming back ----------
+function wentAway(reason) {
+    if (away) return;
+    away = true;
+    remember();
+    log(`away (${reason}) player=${playerOpen() ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
+}
+
+function cameBack(reason) {
+    const now = Date.now();
+    if (now - lastReturnAt < 3000) return;      // several signals for one return
+    lastReturnAt = now;
+    away = false;
+    if (!enabled()) return;
+    const open = playerOpen();
+    log(`back (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
+    if (!open || !lastWatch || busy) return;
+    busy = true;
+    // Is the video really stuck? Give it a moment, nudge it with play(), and only
+    // rebuild the player if its clock still does not move.
+    const video = document.querySelector('video');
+    const t0 = video ? Number(video.currentTime) : NaN;
+    setTimeout(() => {
+        const v = document.querySelector('video');
+        const t1 = v ? Number(v.currentTime) : NaN;
+        if (v && v === video && Number.isFinite(t1) && t1 > t0 + 0.5) {
+            log(`video moving (${t0.toFixed(1)} -> ${t1.toFixed(1)}): nothing to do`);
+            busy = false;
+            return;
+        }
+        if (v && v.paused) {
+            log('video paused: trying play()');
+            try { const p = v.play(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
+        }
+        setTimeout(() => {
+            const v2 = document.querySelector('video');
+            const t2 = v2 ? Number(v2.currentTime) : NaN;
+            if (v2 && v2 === video && Number.isFinite(t2) && t2 > t1 + 0.5) {
+                log(`play() worked (${t1.toFixed(1)} -> ${t2.toFixed(1)})`);
+                busy = false;
+                return;
+            }
+            const at = Number.isFinite(t2) && t2 > 0 ? t2 : lastWatch.time;
+            const command = watchCommand(at) || lastWatch.command;
+            log(`stuck (t=${Number.isFinite(t2) ? t2.toFixed(1) : '-'} paused=${v2 ? v2.paused : '-'}): leaving the player`);
+            // Leave the player, like backing out before switching apps, then open it again.
+            try { resolveCommand({ signalAction: { signal: 'HISTORY_BACK' } }); } catch (e) { log('back failed: ' + e); }
+            setTimeout(() => {
+                log('reopening ' + describe(command));
+                try { resolveCommand(command); } catch (e) { log('reopen failed: ' + e); }
+                watchForStall(command);
+            }, 1500);
+        }, 2500);
+    }, 2500);
 }
 
 /** Reload the page if the reopened video does not move within STALL_MS. */
 function watchForStall(command) {
-    clearTimeout(checkTimer);
+    clearTimeout(stallTimer);
     const startedAt = Date.now();
     let firstTime = null;
     const check = () => {
-        if (document.hidden) return;
         const video = document.querySelector('video');
         const time = video ? Number(video.currentTime) : NaN;
         if (firstTime === null && Number.isFinite(time)) firstTime = time;
         if (video && !video.paused && Number.isFinite(time) && firstTime !== null && time > firstTime + 0.5) {
-            log('playing again');
+            log('playing again at ' + Math.floor(time) + 's');
+            busy = false;
             return;
         }
         if (Date.now() - startedAt < STALL_MS) {
-            checkTimer = setTimeout(check, 1000);
+            stallTimer = setTimeout(check, 1000);
             return;
         }
-        log('still stalled, reloading the page');
+        log(`still stuck (video=${video ? 'yes' : 'no'} t=${Number.isFinite(time) ? time.toFixed(1) : '-'} paused=${video ? video.paused : '-'}): reloading`);
         try {
             window.localStorage[PENDING_KEY] = JSON.stringify({ command, at: Date.now() });
-        } catch (e) { /* storage full or blocked: reload anyway */ }
+        } catch (e) { }
         window.location.reload();
     };
-    checkTimer = setTimeout(check, 1000);
-}
-
-function onVisibilityChange() {
-    if (!configRead('enableResumeFix')) return;
-    if (document.hidden) {
-        clearTimeout(checkTimer);
-        saved = null;
-        if (!playerOpen()) return;
-        const video = document.querySelector('video');
-        const command = currentWatchCommand(video.currentTime);
-        if (!command) return;
-        saved = command;
-        log('hidden with', command.watchEndpoint.videoId, 'open at', command.watchEndpoint.startTimeSeconds);
-        // Leave the player now, like backing out before switching apps.
-        try { resolveCommand({ signalAction: { signal: 'HISTORY_BACK' } }); } catch (e) { log('back failed', e); }
-        return;
-    }
-    if (!saved) return;
-    const command = saved;
-    saved = null;
-    // Give the page a moment to wake up before opening the player again.
-    setTimeout(() => {
-        if (document.hidden) { saved = command; return; }
-        open(command);
-        watchForStall(command);
-    }, 500);
+    stallTimer = setTimeout(check, 1000);
 }
 
 /** After a fallback reload: open the video that was playing, once YouTube is ready. */
@@ -114,16 +199,46 @@ function resumeAfterReload() {
         delete window.localStorage[PENDING_KEY];
     } catch (e) { return; }
     if (!pending || !pending.command || Date.now() - pending.at > PENDING_MAX_AGE_MS) return;
-    if (!configRead('enableResumeFix')) return;
+    if (!enabled()) return;
     const ready = () => window._yttv && Object.values(window._yttv)
         .some(v => v && v.instance && typeof v.instance.resolveCommand === 'function');
     let tries = 0;
     const attempt = () => {
-        if (ready()) { setTimeout(() => open(pending.command), 1500); return; }
+        if (ready()) {
+            setTimeout(() => {
+                log('after reload: reopening ' + describe(pending.command));
+                busy = true;
+                try { resolveCommand(pending.command); } catch (e) { log('reopen failed: ' + e); }
+                setTimeout(() => {
+                    const video = document.querySelector('video');
+                    log(`after reload: video=${video ? 'yes' : 'no'} t=${video ? Number(video.currentTime).toFixed(1) : '-'} paused=${video ? video.paused : '-'}`);
+                    busy = false;
+                }, 8000);
+            }, 1500);
+            return;
+        }
         if (++tries < 60) setTimeout(attempt, 500);
     };
     attempt();
 }
 
-document.addEventListener('visibilitychange', onVisibilityChange);
+// ---------- wiring ----------
+document.addEventListener('visibilitychange', () => document.hidden ? wentAway('hidden') : cameBack('visible'));
+document.addEventListener('webkitvisibilitychange', () => document.webkitHidden ? wentAway('webkit-hidden') : cameBack('webkit-visible'));
+window.addEventListener('pagehide', () => wentAway('pagehide'));
+window.addEventListener('pageshow', e => { if (e.persisted) cameBack('pageshow'); });
+window.addEventListener('blur', () => wentAway('blur'));
+window.addEventListener('focus', () => { if (away) cameBack('focus'); });
+document.addEventListener('freeze', () => wentAway('freeze'));
+document.addEventListener('resume', () => cameBack('resume'));
+
+setInterval(() => {
+    const now = Date.now();
+    const gap = now - lastBeat;
+    lastBeat = now;
+    if (gap > GAP_MS) cameBack(`suspended ${Math.round(gap / 1000)}s`);
+    else remember();
+}, HEARTBEAT_MS);
+
 resumeAfterReload();
+if (enabled()) setTimeout(() => log('loaded'), 3000);
