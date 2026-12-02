@@ -416,6 +416,11 @@ export default function modernUI(update, parameters) {
                     })
                 },
                 {
+                    name: t('settings.options.videoPlayer.options.resumeFix'),
+                    icon: 'SETTINGS',
+                    value: 'enableResumeFix'
+                },
+                {
                     name: t('settings.options.videoPlayer.options.hideRelatedVideosPlayer'),
                     icon: 'VISIBILITY_OFF',
                     value: 'hideRelatedVideosPlayer'

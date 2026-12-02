@@ -19,6 +19,7 @@ import "./features/moreSubtitles.js";
 import "./features/captionStylePersistence.js";
 import "./features/updater.js";
 import "./features/pictureInPicture.js";
+import "./features/resumeFix.js";
 import "./features/preferredVideoQuality.js";
 import "./features/videoQueuing.js";
 import "./features/enableFeatures.js";

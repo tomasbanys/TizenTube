@@ -71,6 +71,8 @@ const defaultConfig = {
   disableEnlargingThumbnails: false,
   enableShrinkingThumbnails: false,
   hideRelatedVideosPlayer: false,
+  // Reopen the open video after switching apps (Tizen 5 frozen-video fix). Off by default.
+  enableResumeFix: false,
 };
 
 let localConfig;

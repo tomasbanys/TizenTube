@@ -110,7 +110,8 @@
                     },
                     "codecAny": "Any",
                     "qualityAuto": "Auto",
-                    "hideRelatedVideosPlayer": "Hide Related Videos"
+                    "hideRelatedVideosPlayer": "Hide Related Videos",
+                    "resumeFix": "Keep playing after switching apps"
                 }
             },
             "time": {
