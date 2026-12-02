@@ -5,9 +5,9 @@
 // (reisxd/TizenTube #65, #117). Backing out of the video before switching avoids it.
 //
 // While a video plays, remember it and the second it is at. When the page comes back
-// from the background, leave the player and open the same video at that second, which
-// builds a fresh player. If it still does not play within a few seconds, reload the
-// page and open it there.
+// from the background and the video is stuck, reload the page and open the same video
+// at that second. (Opening a video inside the stuck page does not help: any new video
+// is black too.)
 //
 // "Back from the background" is detected several ways, because on some TVs the page
 // gets no visibilitychange at all: visibility/webkit visibility, pagehide/pageshow,
@@ -23,7 +23,6 @@ import resolveCommand from '../resolveCommand.js';
 
 const PENDING_KEY = 'tt-resume-fix-pending';
 const LOG_KEY = 'tt-resume-fix-log';
-const STALL_MS = 6000;
 const PENDING_MAX_AGE_MS = 10 * 60 * 1000;
 const GAP_MS = 4000;          // heartbeat silent this long: the page was suspended
 const HEARTBEAT_MS = 1000;
@@ -33,7 +32,6 @@ let away = false;             // an event said the page went to the background
 let lastBeat = Date.now();
 let lastReturnAt = 0;
 let busy = false;             // a reopen is in progress
-let stallTimer = null;
 
 const enabled = () => configRead('enableResumeFix') === true;
 
@@ -152,43 +150,15 @@ function cameBack(reason) {
             }
             const at = Number.isFinite(t2) && t2 > 0 ? t2 : lastWatch.time;
             const command = watchCommand(at) || lastWatch.command;
-            log(`stuck (t=${Number.isFinite(t2) ? t2.toFixed(1) : '-'} paused=${v2 ? v2.paused : '-'}): leaving the player`);
-            // Leave the player, like backing out before switching apps, then open it again.
-            try { resolveCommand({ signalAction: { signal: 'HISTORY_BACK' } }); } catch (e) { log('back failed: ' + e); }
-            setTimeout(() => {
-                log('reopening ' + describe(command));
-                try { resolveCommand(command); } catch (e) { log('reopen failed: ' + e); }
-                watchForStall(command);
-            }, 1500);
+            // A new video in this page is black too (tested 2026-12-02), so reopening here does not
+            // help: reload the page and open the video there.
+            log(`stuck (t=${Number.isFinite(t2) ? t2.toFixed(1) : '-'} paused=${v2 ? v2.paused : '-'}): reloading to ${describe(command)}`);
+            try {
+                window.localStorage[PENDING_KEY] = JSON.stringify({ command, at: Date.now() });
+            } catch (e) { }
+            window.location.reload();
         }, 2500);
     }, 2500);
-}
-
-/** Reload the page if the reopened video does not move within STALL_MS. */
-function watchForStall(command) {
-    clearTimeout(stallTimer);
-    const startedAt = Date.now();
-    let firstTime = null;
-    const check = () => {
-        const video = document.querySelector('video');
-        const time = video ? Number(video.currentTime) : NaN;
-        if (firstTime === null && Number.isFinite(time)) firstTime = time;
-        if (video && !video.paused && Number.isFinite(time) && firstTime !== null && time > firstTime + 0.5) {
-            log('playing again at ' + Math.floor(time) + 's');
-            busy = false;
-            return;
-        }
-        if (Date.now() - startedAt < STALL_MS) {
-            stallTimer = setTimeout(check, 1000);
-            return;
-        }
-        log(`still stuck (video=${video ? 'yes' : 'no'} t=${Number.isFinite(time) ? time.toFixed(1) : '-'} paused=${video ? video.paused : '-'}): reloading`);
-        try {
-            window.localStorage[PENDING_KEY] = JSON.stringify({ command, at: Date.now() });
-        } catch (e) { }
-        window.location.reload();
-    };
-    stallTimer = setTimeout(check, 1000);
 }
 
 /** After a fallback reload: open the video that was playing, once YouTube is ready. */
@@ -241,4 +211,12 @@ setInterval(() => {
 }, HEARTBEAT_MS);
 
 resumeAfterReload();
-if (enabled()) setTimeout(() => log('loaded'), 3000);
+function capabilities() {
+    const has = path => {
+        try { return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), window) !== undefined; } catch (e) { return false; }
+    };
+    let app = '-';
+    try { app = window.tizen.application.getCurrentApplication().appInfo.id; } catch (e) { }
+    return `tizen=${has('tizen') ? 'y' : 'n'} app=${app} launch=${has('tizen.application.launch') ? 'y' : 'n'} webapis=${has('webapis') ? 'y' : 'n'}`;
+}
+if (enabled()) setTimeout(() => log('loaded ' + capabilities()), 3000);
