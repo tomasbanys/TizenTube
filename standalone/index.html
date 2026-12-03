@@ -76,6 +76,10 @@
             fetch('http://localhost:8102/tizentube/getState')
                 .then(r => r.json())
                 .then(res => {
+                    if (res.serviceError) {
+                        showError('Service error (' + res.serviceError.where + '): ' + res.serviceError.message);
+                        return;
+                    }
                     if (res.canConnectToDaemon && !res.isConnecting) {
                         fetch(`http://localhost:8102/tizentube/debugger${args ? `?${args}` : ''}`);
                         tizen.application.getCurrentApplication().exit();
@@ -83,16 +87,35 @@
                 }).catch(() => window.location.reload());
         }
 
-        tizen.application.launchAppControl(
-            new tizen.ApplicationControl("http://tizen.org/appcontrol/operation/service"),
-            serviceId,
-            function () {
-                useInjectorOrProxy();
-            },
-            function (e) {
-                alert("Launch Service failed: " + e.message);
-            }
-        );
+        function showError(text) {
+            const box = document.getElementById('tt-error') || document.createElement('pre');
+            box.id = 'tt-error';
+            box.style.cssText = 'color:#ff8080;font-size:24px;white-space:pre-wrap;max-width:80vw;margin-top:40px;';
+            box.textContent = text;
+            if (!box.parentNode) document.body.appendChild(box);
+        }
+
+        // Tizen 5 (2019) sometimes refuses the first launch of a freshly started service.
+        // Try a few times before showing the error, and show it on screen instead of an alert.
+        function launchService(attempt) {
+            tizen.application.launchAppControl(
+                new tizen.ApplicationControl("http://tizen.org/appcontrol/operation/service"),
+                serviceId,
+                function () {
+                    useInjectorOrProxy();
+                },
+                function (e) {
+                    if (attempt < 4) {
+                        setTimeout(function () { launchService(attempt + 1); }, 1500);
+                        return;
+                    }
+                    showError('Launch Service failed: ' + e.name + ': ' + e.message + '\nService: ' + serviceId +
+                        '\nTizen ' + tizen.systeminfo.getCapability('http://tizen.org/feature/platform.version'));
+                }
+            );
+        }
+
+        window.addEventListener('load', function () { launchService(1); });
     </script>
 </head>
 

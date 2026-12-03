@@ -6,7 +6,11 @@ const fetch = require('node-fetch');
 
 
 var isConnecting = false;
-const isTizen3 = tizen.systeminfo.getCapability('http://tizen.org/feature/platform.version').startsWith('3.0');
+// Read the platform version only when it is needed: on Tizen 5 (2019) the tizen object
+// may not exist yet while the service file is being loaded.
+function isTizen3() {
+    return tizen.systeminfo.getCapability('http://tizen.org/feature/platform.version').startsWith('3.0');
+}
 
 function connectToDebugger(host, port, args) {
     fetch(`http://${host}:${port}`).then(_ => {
@@ -49,7 +53,7 @@ function startDebugger(args) {
         client._stream.on('connect', () => {
             const packageId = tizen.application.getAppInfo().packageId;
             isConnecting = true;
-            const shellCmd = client.createStream(`shell:0 debug ${packageId}.TizenTubeStandalone${isTizen3 ? ' 0' : ''}`);
+            const shellCmd = client.createStream(`shell:0 debug ${packageId}.TizenTubeStandalone${isTizen3() ? ' 0' : ''}`);
             shellCmd.on('data', (data) => {
                 const dataString = data.toString();
                 if (dataString.includes('debug')) {
