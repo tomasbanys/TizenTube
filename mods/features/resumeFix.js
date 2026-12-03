@@ -49,7 +49,7 @@ function log(text) {
     if (!enabled()) return;
     const d = new Date();
     const stamp = `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-    const lines = readLog().concat(`${stamp} ${text}`).slice(-14);
+    const lines = readLog().concat(`${stamp} ${text}`).slice(-20);
     try { window.localStorage[LOG_KEY] = JSON.stringify(lines); } catch (e) { }
     showPanel(lines);
 }
@@ -57,9 +57,9 @@ function showPanel(lines) {
     if (!document.body) return;
     if (!panel) {
         panel = document.createElement('div');
-        panel.style.cssText = 'position:fixed;left:24px;top:24px;z-index:2147483647;max-width:46vw;' +
+        panel.style.cssText = 'position:fixed;left:24px;top:24px;z-index:2147483647;max-width:60vw;' +
             'padding:10px 14px;background:rgba(0,0,0,.82);color:#9f9;font:16px/1.35 monospace;' +
-            'white-space:pre;border-radius:8px;pointer-events:none';
+            'white-space:pre-wrap;border-radius:8px;pointer-events:none';
         document.body.appendChild(panel);
     }
     panel.textContent = 'TizenTube resume fix (test)\n' + lines.join('\n');
@@ -69,44 +69,95 @@ function showPanel(lines) {
 }
 
 // ---------- player helpers ----------
+// The first test builds looked for <ytlr-player class="ytLrPlayerEnabled"> and never found an open
+// video on the TV (panel: "player=closed saved=none" while a video played). Use what the rest of
+// TizenTube relies on instead: the watch URL in location.hash (as sponsorblock does) and the
+// YouTube player element's own API (.html5-video-player, as videoQueuing/preferredVideoQuality do).
+
 function playerService() {
-    if (!window._yttv) return null;
-    const mappings = Object.values(window._yttv).find(a => a && a.mappings);
-    return mappings ? mappings.get('PlayerService') : null;
+    try {
+        if (!window._yttv) return null;
+        const mappings = Object.values(window._yttv).find(a => a && a.mappings);
+        return mappings ? mappings.get('PlayerService') : null;
+    } catch (e) { return null; }
 }
 
-function playerOpen() {
-    const player = document.querySelector('ytlr-player');
-    return !!(player && player.classList.contains('ytLrPlayerEnabled') && document.querySelector('video'));
+function ytPlayer() { return document.querySelector('.html5-video-player'); }
+
+/** The video id in the watch URL (#/watch?v=ID...), or null when not on a watch page. */
+function videoIdFromHash() {
+    const hash = window.location.hash || '';
+    if (hash.indexOf('/watch') === -1) return null;
+    const m = hash.match(/[?&]v=([A-Za-z0-9_-]{6,20})/);
+    return m ? m[1] : null;
 }
 
-/** The watch command for the open video, starting at `time` seconds. */
-function watchCommand(time) {
-    const service = playerService();
-    const config = service && service.loadedPlaybackConfig;
-    if (!config || !config.watchEndpoint || !config.watchEndpoint.videoId) return null;
-    const watchEndpoint = JSON.parse(JSON.stringify(config.watchEndpoint));
-    watchEndpoint.startTimeSeconds = Math.max(0, Math.floor(time));
-    return {
-        clickTrackingParams: config.clickTrackingParams,
-        commandMetadata: config.commandMetadata,
-        watchEndpoint
-    };
+/** What is open now: { videoId, time, playing } or null when no video is open. */
+function currentVideo() {
+    const player = ytPlayer();
+    let videoId = videoIdFromHash();
+    let time = NaN;
+    let playing = false;
+    try {
+        const data = player && player.getVideoData && player.getVideoData();
+        // A watch page whose URL carries no v= (it happens): take the id from the player.
+        if (!videoId && (window.location.hash || '').indexOf('/watch') !== -1 && data && data.video_id) videoId = data.video_id;
+    } catch (e) { }
+    try { if (player && player.getCurrentTime) time = Number(player.getCurrentTime()); } catch (e) { }
+    try {
+        const state = player && player.getPlayerStateObject && player.getPlayerStateObject();
+        playing = !!(state && state.isPlaying);
+    } catch (e) { }
+    const video = document.querySelector('video');
+    if (video) {
+        if (!Number.isFinite(time) || time <= 0) time = Number(video.currentTime);
+        if (!playing) playing = !video.paused && !video.ended;
+    }
+    if (!videoId) return null;
+    return { videoId, time: Number.isFinite(time) ? time : 0, playing };
+}
+
+function playerOpen() { return !!currentVideo(); }
+
+/** The watch command for `videoId` (the open video by default), starting at `time` seconds. */
+function watchCommand(time, videoId) {
+    const open = currentVideo();
+    const id = videoId || (open && open.videoId);
+    if (!id) return null;
+    const startTimeSeconds = Math.max(0, Math.floor(time || 0));
+    // Prefer YouTube's own command for the loaded video (keeps playlist context); else a plain one.
+    try {
+        const config = playerService() && playerService().loadedPlaybackConfig;
+        if (config && config.watchEndpoint && config.watchEndpoint.videoId === id) {
+            const watchEndpoint = JSON.parse(JSON.stringify(config.watchEndpoint));
+            watchEndpoint.startTimeSeconds = startTimeSeconds;
+            return { clickTrackingParams: config.clickTrackingParams, commandMetadata: config.commandMetadata, watchEndpoint };
+        }
+    } catch (e) { }
+    return { watchEndpoint: { videoId: id, startTimeSeconds } };
 }
 
 function describe(command) {
     return `${command.watchEndpoint.videoId}@${command.watchEndpoint.startTimeSeconds}s`;
 }
 
+/** One line of what the page sees, for the test panel. */
+function diag() {
+    const v = document.querySelector('video');
+    const open = currentVideo();
+    const hash = (window.location.hash || '-').slice(0, 28);
+    return `hash=${hash} vid=${open ? open.videoId : '-'} t=${open ? open.time.toFixed(1) : '-'} ` +
+        `playing=${open ? open.playing : '-'} <video>=${v ? (v.paused ? 'paused' : 'on') : 'none'} ` +
+        `ytplayer=${ytPlayer() ? 'y' : 'n'} ps=${playerService() ? 'y' : 'n'}`;
+}
+
 // ---------- remember the playing video ----------
 function remember() {
-    if (document.hidden || busy || !playerOpen()) return;
-    const video = document.querySelector('video');
-    if (!video || video.paused || video.ended) return;
-    const time = Number(video.currentTime);
-    if (!Number.isFinite(time) || time <= 0) return;
-    const command = watchCommand(time);
-    if (command) lastWatch = { command, time };
+    if (document.hidden || busy) return;
+    const open = currentVideo();
+    if (!open || !open.playing || open.time <= 0) return;
+    const command = watchCommand(open.time, open.videoId);
+    if (command) lastWatch = { command, time: open.time };
 }
 
 // ---------- going away / coming back ----------
@@ -121,13 +172,14 @@ function wentAway(reason) {
     remember();
     const open = playerOpen();
     log(`away (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
+    log('  ' + diag());
     // Prevention: back out of the video before the TV takes the video hardware away,
     // as a viewer does by hand (that avoids the freeze). Only on real hiding signals,
     // not on blur, which a volume or settings overlay can cause too.
     if (!enabled() || !open || busy || !HIDING.includes(reason)) return;
     const video = document.querySelector('video');
-    const time = video ? Number(video.currentTime) : NaN;
-    const command = (Number.isFinite(time) && watchCommand(time)) || (lastWatch && lastWatch.command);
+    const now = currentVideo();
+    const command = (now && watchCommand(now.time, now.videoId)) || (lastWatch && lastWatch.command);
     if (!command) { log('no video to save: leaving it'); return; }
     try { if (video) video.pause(); } catch (e) { }
     try { resolveCommand({ signalAction: { signal: 'HISTORY_BACK' } }); } catch (e) { log('back failed: ' + e); return; }
@@ -166,6 +218,7 @@ function cameBack(reason) {
     if (!enabled()) return;
     const open = playerOpen();
     log(`back (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
+    log('  ' + diag());
     if (busy) return;
 
     // 1) We closed the video before hiding: open it again where it was.
@@ -210,7 +263,7 @@ function cameBack(reason) {
                 return;
             }
             const at = Number.isFinite(t2) && t2 > 0 ? t2 : lastWatch.time;
-            const command = watchCommand(at) || lastWatch.command;
+            const command = watchCommand(at, lastWatch.command.watchEndpoint.videoId) || lastWatch.command;
             reloadTo(command, `stuck (t=${Number.isFinite(t2) ? t2.toFixed(1) : '-'} paused=${v2 ? v2.paused : '-'})`);
         }, 2500);
     }, 2500);
