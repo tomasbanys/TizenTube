@@ -4,13 +4,11 @@
 // working but the video stays frozen or black until TizenBrew is restarted
 // (reisxd/TizenTube #65, #117). Backing out of the video before switching avoids it.
 //
-// Two layers:
-// 1) Prevention: when the page is told it is being hidden, back out of the video first
-//    (what a viewer can do by hand to avoid the freeze) and reopen it at the same
-//    second on return.
-// 2) Recovery: if the page was suspended with the video still open and it is stuck on
-//    return, reload the page and open the same video at that second. (Opening a video
-//    inside the stuck page does not help: any new video is black too.)
+// Two layers (details and TV evidence above wentAway()):
+// 1) Prevention: when the Home bar opens (blur, the last event the page gets live), close
+//    the playing video and reopen it at the same second on return.
+// 2) Recovery: if the video died anyway, reload the page at once and reopen the video at
+//    the saved second. (Opening a video inside the dead page does not help.)
 //
 // "Back from the background" is detected several ways, because on some TVs the page
 // gets no visibilitychange at all: visibility/webkit visibility, pagehide/pageshow,
@@ -161,34 +159,49 @@ function remember() {
 }
 
 // ---------- going away / coming back ----------
-let backedOut = null;         // the video we closed ourselves when the page was hidden
+// What the TV does (test panel, 2026-12-03):
+//  - "blur" arrives live, when the Home bar opens; the video is still playing then.
+//  - The page is frozen while another app is in front. "hidden" and "visible" are only
+//    delivered on return, in the same second, and by then the video is already dead
+//    (time 0, paused). So acting on "hidden" is too late.
+//  - Reopening a video inside the page does not help; a page reload does.
+// Hence: on blur, close the video ourselves (prevention). On return, reopen it at the
+// saved second, or, if it died anyway, reload the page straight away and reopen it there.
 
-const HIDING = ['hidden', 'webkit-hidden', 'pagehide', 'freeze'];
+let backedOut = null;         // the video we closed ourselves on blur
+
+/** The best known position: the live one while playing, else the last remembered one. */
+function bestCommand() {
+    const now = currentVideo();
+    if (now && now.playing && now.time > 0) return watchCommand(now.time, now.videoId);
+    if (lastWatch) return lastWatch.command;
+    return now ? watchCommand(now.time, now.videoId) : null;
+}
 
 function wentAway(reason) {
-    // blur often comes first; a real hiding signal after it must still get its chance.
-    if (away && (!HIDING.includes(reason) || backedOut)) return;
+    if (away && backedOut) return;
+    const first = !away;
     away = true;
     remember();
     const open = playerOpen();
     log(`away (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
     log('  ' + diag());
-    // Prevention: back out of the video before the TV takes the video hardware away,
-    // as a viewer does by hand (that avoids the freeze). Only on real hiding signals,
-    // not on blur, which a volume or settings overlay can cause too.
-    if (!enabled() || !open || busy || !HIDING.includes(reason)) return;
-    const video = document.querySelector('video');
+    // Hiding signals arrive only on return, when it is too late; only the live blur can prevent.
+    if (!enabled() || !open || busy || reason !== 'blur' || !first) return;
     const now = currentVideo();
-    const command = (now && watchCommand(now.time, now.videoId)) || (lastWatch && lastWatch.command);
+    if (!now || !now.playing) return;          // nothing playing: nothing for the TV to break
+    const command = bestCommand();
     if (!command) { log('no video to save: leaving it'); return; }
+    const video = document.querySelector('video');
     try { if (video) video.pause(); } catch (e) { }
     try { resolveCommand({ signalAction: { signal: 'HISTORY_BACK' } }); } catch (e) { log('back failed: ' + e); return; }
     backedOut = command;
-    log('closed the player before hiding: ' + describe(command));
+    log('closed the player on blur: ' + describe(command));
 }
 
 /** Reload the page and open `command` there. */
 function reloadTo(command, why) {
+    busy = true;
     log(`${why}: reloading to ${describe(command)}`);
     try {
         window.localStorage[PENDING_KEY] = JSON.stringify({ command, at: Date.now() });
@@ -221,7 +234,7 @@ function cameBack(reason) {
     log('  ' + diag());
     if (busy) return;
 
-    // 1) We closed the video before hiding: open it again where it was.
+    // 1) We closed the video on blur: open it again where it was.
     if (backedOut) {
         const command = backedOut;
         backedOut = null;
@@ -230,43 +243,31 @@ function cameBack(reason) {
             log('reopening ' + describe(command));
             try { resolveCommand(command); } catch (e) { log('reopen failed: ' + e); }
             expectPlaying(3000,
-                t => { log(`playing again at ${Math.floor(t)}s (closed before hiding)`); busy = false; },
+                t => { log(`playing again at ${Math.floor(t)}s (closed on blur)`); busy = false; },
                 (v, t) => reloadTo(command, `reopened video stuck (video=${v ? 'yes' : 'no'} t=${Number.isFinite(t) ? t.toFixed(1) : '-'})`));
-        }, 1000);
+        }, 800);
         return;
     }
 
-    // 2) The video stayed open through the switch: if it is stuck, reload the page.
-    // (A new video in the same page is black too, tested 2026-12-02, so reopening here does not help.)
+    // 2) The video stayed open through the switch.
     if (!open || !lastWatch) return;
-    busy = true;
+    const command = lastWatch.command;
+    const live = currentVideo();
     const video = document.querySelector('video');
-    const t0 = video ? Number(video.currentTime) : NaN;
-    setTimeout(() => {
-        const v = document.querySelector('video');
-        const t1 = v ? Number(v.currentTime) : NaN;
-        if (v && v === video && Number.isFinite(t1) && t1 > t0 + 0.5) {
-            log(`video moving (${t0.toFixed(1)} -> ${t1.toFixed(1)}): nothing to do`);
-            busy = false;
-            return;
-        }
-        if (v && v.paused) {
-            log('video paused: trying play()');
-            try { const p = v.play(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
-        }
-        setTimeout(() => {
-            const v2 = document.querySelector('video');
-            const t2 = v2 ? Number(v2.currentTime) : NaN;
-            if (v2 && v2 === video && Number.isFinite(t2) && t2 > t1 + 0.5) {
-                log(`play() worked (${t1.toFixed(1)} -> ${t2.toFixed(1)})`);
-                busy = false;
-                return;
-            }
-            const at = Number.isFinite(t2) && t2 > 0 ? t2 : lastWatch.time;
-            const command = watchCommand(at, lastWatch.command.watchEndpoint.videoId) || lastWatch.command;
-            reloadTo(command, `stuck (t=${Number.isFinite(t2) ? t2.toFixed(1) : '-'} paused=${v2 ? v2.paused : '-'})`);
-        }, 2500);
-    }, 2500);
+    // Dead on arrival (seen on the TV: time 0, paused): reload at once, nothing else helps.
+    if (!live || live.time <= 0.05 || (video && video.paused && Number(video.currentTime) <= 0.05)) {
+        reloadTo(command, `video dead on return (t=${live ? live.time.toFixed(1) : '-'})`);
+        return;
+    }
+    // Otherwise give it a moment and a play() nudge before deciding.
+    busy = true;
+    if (video && video.paused) {
+        log('video paused: trying play()');
+        try { const p = video.play(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
+    }
+    expectPlaying(1000,
+        t => { log(`video moving at ${Math.floor(t)}s: nothing to do`); busy = false; },
+        (v, t) => reloadTo(command, `stuck (t=${Number.isFinite(t) ? t.toFixed(1) : '-'})`));
 }
 
 /** After a fallback reload: open the video that was playing, once YouTube is ready. */
