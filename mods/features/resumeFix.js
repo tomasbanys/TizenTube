@@ -169,6 +169,8 @@ function remember() {
 // saved second, or, if it died anyway, reload the page straight away and reopen it there.
 
 let backedOut = null;         // the video we closed ourselves on blur
+let epoch = 0;                // bumped on every blur / return: a check from an older one gives up
+let reopenTimer = null;
 
 /** The best known position: the live one while playing, else the last remembered one. */
 function bestCommand() {
@@ -179,6 +181,9 @@ function bestCommand() {
 }
 
 function wentAway(reason) {
+    // A new blur always wins over whatever an earlier return was still checking
+    // (TV test 2026-12-03: the Home bar blurs and refocuses once before the real switch).
+    if (reason === 'blur') { epoch++; clearTimeout(reopenTimer); busy = false; }
     if (away && backedOut) return;
     const first = !away;
     away = true;
@@ -187,7 +192,7 @@ function wentAway(reason) {
     log(`away (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
     log('  ' + diag());
     // Hiding signals arrive only on return, when it is too late; only the live blur can prevent.
-    if (!enabled() || !open || busy || reason !== 'blur' || !first) return;
+    if (!enabled() || !open || reason !== 'blur' || !first) return;
     const now = currentVideo();
     if (!now || !now.playing) return;          // nothing playing: nothing for the TV to break
     const command = bestCommand();
@@ -209,16 +214,28 @@ function reloadTo(command, why) {
     window.location.reload();
 }
 
-/** After `ms`, check that a video is playing and moving; otherwise call onStuck. */
-function expectPlaying(ms, onOk, onStuck) {
+/**
+ * After `ms`, check that a video is playing and moving; otherwise call onStuck. A blur or
+ * return in the meantime cancels the check. When it plays far from `target` seconds
+ * (YouTube may start from its own saved progress), seek there.
+ */
+function expectPlaying(ms, target, onOk, onStuck) {
+    const mine = epoch;
     setTimeout(() => {
+        if (mine !== epoch || document.hidden) return;
         const v = document.querySelector('video');
         const t0 = v ? Number(v.currentTime) : NaN;
         setTimeout(() => {
+            if (mine !== epoch || document.hidden) return;
             const v2 = document.querySelector('video');
             const t1 = v2 ? Number(v2.currentTime) : NaN;
-            if (v2 && v2 === v && !v2.paused && Number.isFinite(t1) && t1 > t0 + 0.5) onOk(t1);
-            else onStuck(v2, t1);
+            if (v2 && v2 === v && !v2.paused && Number.isFinite(t1) && t1 > t0 + 0.5) {
+                if (Number.isFinite(target) && target > 0 && Math.abs(t1 - target) > 5) {
+                    log(`started at ${Math.floor(t1)}s: seeking to ${Math.floor(target)}s`);
+                    try { v2.currentTime = target; } catch (e) { }
+                }
+                onOk(t1);
+            } else onStuck(v2, t1);
         }, 2000);
     }, ms);
 }
@@ -228,24 +245,29 @@ function cameBack(reason) {
     if (now - lastReturnAt < 3000) return;      // several signals for one return
     lastReturnAt = now;
     away = false;
+    epoch++;
+    const mine = epoch;
     if (!enabled()) return;
     const open = playerOpen();
     log(`back (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
     log('  ' + diag());
     if (busy) return;
 
-    // 1) We closed the video on blur: open it again where it was.
+    // 1) We closed the video on blur: open it again where it was, unless another blur
+    //    comes first (the Home bar refocuses once before the real switch).
     if (backedOut) {
         const command = backedOut;
-        backedOut = null;
-        busy = true;
-        setTimeout(() => {
+        clearTimeout(reopenTimer);
+        reopenTimer = setTimeout(() => {
+            if (mine !== epoch || away || document.hidden) return;
+            backedOut = null;
+            busy = true;
             log('reopening ' + describe(command));
             try { resolveCommand(command); } catch (e) { log('reopen failed: ' + e); }
-            expectPlaying(3000,
+            expectPlaying(3000, command.watchEndpoint.startTimeSeconds,
                 t => { log(`playing again at ${Math.floor(t)}s (closed on blur)`); busy = false; },
                 (v, t) => reloadTo(command, `reopened video stuck (video=${v ? 'yes' : 'no'} t=${Number.isFinite(t) ? t.toFixed(1) : '-'})`));
-        }, 800);
+        }, 2000);
         return;
     }
 
@@ -265,7 +287,7 @@ function cameBack(reason) {
         log('video paused: trying play()');
         try { const p = video.play(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
     }
-    expectPlaying(1000,
+    expectPlaying(1000, NaN,
         t => { log(`video moving at ${Math.floor(t)}s: nothing to do`); busy = false; },
         (v, t) => reloadTo(command, `stuck (t=${Number.isFinite(t) ? t.toFixed(1) : '-'})`));
 }
@@ -291,6 +313,12 @@ function resumeAfterReload() {
                 setTimeout(() => {
                     const video = document.querySelector('video');
                     log(`after reload: video=${video ? 'yes' : 'no'} t=${video ? Number(video.currentTime).toFixed(1) : '-'} paused=${video ? video.paused : '-'}`);
+                    // YouTube may start from its own saved progress (TV test: 165 s instead of 208 s).
+                    const target = pending.command.watchEndpoint.startTimeSeconds;
+                    if (video && target > 0 && Math.abs(Number(video.currentTime) - target) > 5) {
+                        log(`after reload: seeking to ${target}s`);
+                        try { video.currentTime = target; } catch (e) { }
+                    }
                     busy = false;
                 }, 8000);
             }, 1500);
