@@ -4,7 +4,7 @@
 
 const express = require('express');
 const app = express();
-const PORT = 8100;
+const PORT = 8102; // not 8100: the official TizenTube standalone may already hold it
 const fetch = require('node-fetch');
 const cobaltSetup = require('./utils/cobaltSetup.js');
 const startServer = require('./utils/cobaltProxyServer.js');
@@ -140,7 +140,7 @@ app.all('*', (req, res) => {
                 return response.text().then((text) => {
                     if (req.url.indexOf('/tv') === 0 && req.url.indexOf('/tv_config') === -1) {
                         // Insert the userscript for TizenTube
-                        text += `<script src="https://cdn.jsdelivr.net/npm/@foxreis/tizentube/dist/userScript.js?ver=${Date.now()}"></script>`;
+                        text += `<script src="https://cdn.jsdelivr.net/gh/tomasbanys/TizenTube@module/dist/userScript.js?ver=${Date.now()}"></script>`;
                     }
 
                     const proxyPrefix = `http://localhost:${PORT}/cors-bypass/`;

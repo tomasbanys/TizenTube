@@ -1,8 +1,12 @@
-name: Build TizenBrew module
+name: Build TizenBrew module and standalone app
 
-# Builds dist/userScript.js and dist/service.js from this branch and publishes them,
-# with package.json, to the `module` branch. TizenBrew loads that branch at a pinned
-# commit: gh/<owner>/TizenTube@<module commit>.
+# 1. Builds dist/userScript.js and dist/service.js from this branch and publishes them,
+#    with package.json, to the `module` branch. TizenBrew loads that branch at a pinned
+#    commit: gh/<owner>/TizenTube@<module commit>.
+# 2. Builds the standalone app "TizenTube Fix" (package TTfixRsm01) from standalone/, with
+#    the userscript pinned to that module commit, and adds it to the `module` branch as
+#    standalone/TizenTubeFix.wgt. It is signed with a throwaway author certificate only so
+#    it is a valid package; Apps2Samsung re-signs it for the TV when it installs it.
 
 on:
   push:
@@ -34,13 +38,14 @@ jobs:
           npm ci
           npx rollup -c rollup.config.js
 
-      - name: Publish to the module branch
+      - name: Commit the module build
+        id: module
         run: |
           set -euo pipefail
           test -s dist/userScript.js && test -s dist/service.js
           SRC_SHA="$(git rev-parse --short HEAD)"
-          OUT="$(mktemp -d)"
-          mkdir -p "$OUT/dist"
+          OUT="$RUNNER_TEMP/module"
+          rm -rf "$OUT"; mkdir -p "$OUT/dist"
           cp package.json LICENSE "$OUT/"
           cp dist/userScript.js dist/service.js "$OUT/dist/"
           printf 'Built from %s@%s by GitHub Actions run %s.\nSource: https://github.com/%s/tree/%s\n' \
@@ -52,6 +57,54 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -q -m "module build of ${SRC_SHA}"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "src=${SRC_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the standalone app (TizenTube Fix)
+        working-directory: standalone
+        env:
+          MODULE_SHA: ${{ steps.module.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Pin the userscript to the module build above.
+          grep -rl 'TizenTube@module/dist/userScript.js' service index.html | \
+            xargs sed -i "s#TizenTube@module/dist/userScript.js#TizenTube@${MODULE_SHA}/dist/userScript.js#g"
+          cd service
+          npm install
+          npm install -g @vercel/ncc https://github.com/reisxd/tizen.js/tarball/main
+          npm run build
+          # No Cobalt mode: on this 2019 TV it ends in "a network error has occurred".
+          node build-service.js remove-cobalt-flags
+          cd ..
+          rm -f config.xml.bak
+          # Throwaway author certificate, only to produce a valid package.
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=TizenTube Fix build" \
+            -keyout "$RUNNER_TEMP/author.key" -out "$RUNNER_TEMP/author.crt"
+          openssl pkcs12 -export -inkey "$RUNNER_TEMP/author.key" -in "$RUNNER_TEMP/author.crt" \
+            -out "$RUNNER_TEMP/author.p12" -passout pass:tizentubefix
+          mkdir -p release
+          tizenjs build . -t wgt -o release/TizenTubeFix.wgt --author "$RUNNER_TEMP/author.p12" --authorPwd tizentubefix -p public \
+            --ignore node_modules,/.*\.wgt$/,/userwidget/,/release/
+          test -s release/TizenTubeFix.wgt
+          unzip -l release/TizenTubeFix.wgt | tail -n 25
+
+      - name: Publish the module branch
+        env:
+          SHORT: ${{ steps.module.outputs.short }}
+          SRC: ${{ steps.module.outputs.src }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/module"
+          mkdir -p "$OUT/standalone"
+          cp standalone/release/TizenTubeFix.wgt "$OUT/standalone/"
+          (cd "$OUT/standalone" && sha256sum TizenTubeFix.wgt) >> "$OUT/BUILD.txt"
+          echo "Standalone app pinned to module commit ${SHORT}." >> "$OUT/BUILD.txt"
+          cd "$OUT"
+          git add -A
+          git commit -q -m "standalone app (TizenTube Fix) of ${SRC}, userscript @${SHORT}"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" module
           echo "### TizenBrew module" >> "$GITHUB_STEP_SUMMARY"
-          echo "gh/${GITHUB_REPOSITORY}@$(git rev-parse --short=12 HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "gh/${GITHUB_REPOSITORY}@${SHORT}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Standalone app" >> "$GITHUB_STEP_SUMMARY"
+          echo "standalone/TizenTubeFix.wgt on the module branch (userscript @${SHORT})" >> "$GITHUB_STEP_SUMMARY"
