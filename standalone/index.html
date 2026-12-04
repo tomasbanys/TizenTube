@@ -60,6 +60,31 @@
             tizen.tvinputdevice.registerKey(keys[i]);
         }
 
+        // YouTube refuses the plain Tizen 5 browser ("your device is no longer supported").
+        // Use the same user agent as TizenBrew's "based on this device" setting: the TV's own browser
+        // string plus its Samsung model and firmware. Saved once, set on every start (as TizenBrew does).
+        // To try another one: localStorage 'tt-fix-ua' in this app.
+        function applyUserAgent() {
+            try {
+                let ua = localStorage.getItem('tt-fix-ua');
+                if (!ua) {
+                    const xhr = new XMLHttpRequest();
+                    xhr.open('GET', 'http://127.0.0.1:8001/api/v2/', false);
+                    xhr.send();
+                    const api = JSON.parse(xhr.responseText);
+                    const firmware = tizen.systeminfo.getCapability('http://tizen.org/custom/sw_version');
+                    const model = tizen.systeminfo.getCapability('http://tizen.org/system/model_name');
+                    const chipset = api.device.model.split('_')[1];
+                    ua = navigator.userAgent + ', _TV_' + chipset + '/' + firmware + ' (Samsung, ' + model + ', Wired)';
+                    localStorage.setItem('tt-fix-ua', ua);
+                }
+                if (navigator.userAgent !== ua) tizen.websetting.setUserAgentString(ua);
+            } catch (e) {
+                // Keep the TV's own user agent if anything here fails.
+            }
+        }
+        applyUserAgent();
+
         const pkgId = tizen.application.getCurrentApplication().appInfo.packageId;
 
         const serviceId = pkgId + ".StandaloneService";
