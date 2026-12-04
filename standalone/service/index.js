@@ -49,7 +49,7 @@ function start() {
     });
 
     app.get('/tizentube/diag', (req, res) => {
-        res.json({ started, lastError, node: process.version, uptime: process.uptime() });
+        res.json({ started, lastError, node: process.version, uptime: Math.round(process.uptime()), steps: injector.steps });
     });
 
     app.get('/tizentube/getState', (req, res) => {

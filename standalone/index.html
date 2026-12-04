@@ -141,6 +141,17 @@
         }
 
         window.addEventListener('load', function () { launchService(1); });
+
+        // While this loading screen is up, show what the service is doing (bottom-left, small).
+        setInterval(function () {
+            fetch('http://localhost:8102/tizentube/diag').then(r => r.json()).then(d => {
+                const box = document.getElementById('tt-steps') || document.createElement('pre');
+                box.id = 'tt-steps';
+                box.style.cssText = 'position:fixed;left:30px;bottom:20px;color:#9fe29f;font-size:18px;line-height:1.3;white-space:pre-wrap;max-width:90vw;margin:0;';
+                box.textContent = 'service up ' + d.uptime + 's' + (d.lastError ? '  ERROR ' + d.lastError.where + ': ' + d.lastError.message : '') + '\n' + (d.steps || []).slice(-14).join('\n');
+                if (!box.parentNode) document.body.appendChild(box);
+            }).catch(function () {});
+        }, 1000);
     </script>
 </head>
 
