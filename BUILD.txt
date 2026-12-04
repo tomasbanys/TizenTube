@@ -2,3 +2,5 @@ Built from tomasbanys/TizenTube@99c2208 by GitHub Actions run 47389987809.
 Source: https://github.com/tomasbanys/TizenTube/tree/99c22081e0500ac2d88a8118969ee377f5001923
 764def5e9b787e9dba083df57c8bcc2fbba42dd393141e236ef6094aaebe8867  userScript.js
 2af070a3452264f7ec4b4d6fae313b237cb0130f4c1544b0c299ed865387ccc5  service.js
+141707e89b97a28d0f6af2cd8b5009ffdcef073a682c8c694b989e047f3c0a16  TizenTubeFix.wgt
+Standalone app pinned to module commit 5da49d65a2a1.
