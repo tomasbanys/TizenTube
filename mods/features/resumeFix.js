@@ -36,6 +36,33 @@ let busy = false;             // a reopen is in progress
 
 const enabled = () => configRead('enableResumeFix') === true;
 
+// ---------- safety brake ----------
+// The fix closes, reopens and reloads videos on its own. When it misreads the TV (a slow
+// video start looks like a suspended page, a stray blur looks like the Home bar), it can
+// keep doing that and a video never gets to play. Allow at most MAX_ACTIONS such steps in
+// ACTION_WINDOW_MS (counted across reloads); past that, stand down until the app restarts.
+const ACTIONS_KEY = 'tt-resume-fix-actions';
+const ACTION_WINDOW_MS = 2 * 60 * 1000;
+const MAX_ACTIONS = 3;
+const MIN_PLAYED_S = 3;       // a video must have played this long before a blur may close it
+let stoodDown = false;
+
+function allowAction(what) {
+    if (stoodDown) return false;
+    let stamps = [];
+    try { stamps = JSON.parse(window.sessionStorage[ACTIONS_KEY] || '[]'); } catch (e) { }
+    const now = Date.now();
+    stamps = stamps.filter(t => now - t < ACTION_WINDOW_MS);
+    if (stamps.length >= MAX_ACTIONS) {
+        stoodDown = true;
+        log(`${what}: skipped, ${stamps.length} steps in the last ${ACTION_WINDOW_MS / 60000} min. Resume fix stands down until restart.`);
+        return false;
+    }
+    stamps.push(now);
+    try { window.sessionStorage[ACTIONS_KEY] = JSON.stringify(stamps); } catch (e) { }
+    return true;
+}
+
 // ---------- on-screen log (test build) ----------
 let panel = null;
 let panelTimer = null;
@@ -195,6 +222,9 @@ function wentAway(reason) {
     if (!enabled() || !open || reason !== 'blur' || !first) return;
     const now = currentVideo();
     if (!now || !now.playing) return;          // nothing playing: nothing for the TV to break
+    // A blur in the first seconds of a video is not the Home bar: the user just started it.
+    if (now.time < MIN_PLAYED_S) { log(`blur at ${now.time.toFixed(1)}s into the video: leaving it`); return; }
+    if (!allowAction('close on blur')) return;
     const command = bestCommand();
     if (!command) { log('no video to save: leaving it'); return; }
     const video = document.querySelector('video');
@@ -206,6 +236,7 @@ function wentAway(reason) {
 
 /** Reload the page and open `command` there. */
 function reloadTo(command, why) {
+    if (!allowAction(why)) { busy = false; return; }
     busy = true;
     log(`${why}: reloading to ${describe(command)}`);
     try {
@@ -243,6 +274,9 @@ function expectPlaying(ms, target, onOk, onStuck) {
 function cameBack(reason) {
     const now = Date.now();
     if (now - lastReturnAt < 3000) return;      // several signals for one return
+    // Only a return from somewhere: a "visible", "resume" or heartbeat gap with no blur or
+    // hide before it is the page itself (a slow video start can stall it for seconds).
+    if (!away) return;
     lastReturnAt = now;
     away = false;
     epoch++;
@@ -276,6 +310,8 @@ function cameBack(reason) {
     const command = lastWatch.command;
     const live = currentVideo();
     const video = document.querySelector('video');
+    // Another video than the one we saw playing is open: it is starting, not dead.
+    if (live && live.videoId !== command.watchEndpoint.videoId) { log(`another video open (${live.videoId}): leaving it`); return; }
     // Dead on arrival (seen on the TV: time 0, paused): reload at once, nothing else helps.
     if (!live || live.time <= 0.05 || (video && video.paused && Number(video.currentTime) <= 0.05)) {
         reloadTo(command, `video dead on return (t=${live ? live.time.toFixed(1) : '-'})`);
