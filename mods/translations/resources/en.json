@@ -111,7 +111,8 @@
                     "codecAny": "Any",
                     "qualityAuto": "Auto",
                     "hideRelatedVideosPlayer": "Hide Related Videos",
-                    "resumeFix": "Keep playing after switching apps"
+                    "resumeFix": "Keep playing after switching apps",
+                    "resumeFixDebug": "Show resume fix debug log"
                 }
             },
             "time": {

@@ -14,8 +14,9 @@
 // gets no visibilitychange at all: visibility/webkit visibility, pagehide/pageshow,
 // blur/focus, freeze/resume, and a heartbeat that notices the page was suspended.
 //
-// TEST BUILD: while the setting is on, a small panel in the top-left corner lists what
-// the page saw, so a test on the TV shows which step failed.
+// Debug view: Settings -> Video player -> "Show resume fix debug log" (off by default) shows a
+// small panel in the top-left corner listing what the page saw, so a test on the TV shows which
+// step failed. The log is always kept in localStorage ('tt-resume-fix-log') and the console.
 //
 // Off by default: Settings -> Video player -> "Keep playing after switching apps".
 
@@ -49,7 +50,7 @@ function log(text) {
     const stamp = `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
     const lines = readLog().concat(`${stamp} ${text}`).slice(-20);
     try { window.localStorage[LOG_KEY] = JSON.stringify(lines); } catch (e) { }
-    showPanel(lines);
+    if (configRead('enableResumeFixDebug') === true) showPanel(lines);
 }
 function showPanel(lines) {
     if (!document.body) return;
