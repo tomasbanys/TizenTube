@@ -219,10 +219,31 @@ function wentAway(reason) {
     log('closed the player on blur: ' + describe(command));
 }
 
+/**
+ * YouTube shows its "Who's watching" profile picker on start when its recurring startup
+ * actions are due. A resume reload is not a new start: mark them as just shown, so the
+ * page comes back with the same profile and goes straight to the video.
+ */
+function keepProfileThroughReload() {
+    try {
+        const key = 'yt.leanback.default::recurring_actions';
+        const actions = JSON.parse(window.localStorage[key] || 'null');
+        const data = actions && actions.data && actions.data.data;
+        if (!data) return;
+        const now = Date.now();
+        ['startup-screen-account-selector-with-guest', 'whos_watching_fullscreen_zero_accounts',
+            'startup-screen-signed-out-welcome-back'].forEach(name => {
+            if (data[name]) data[name].lastFired = now;
+        });
+        window.localStorage[key] = JSON.stringify(actions);
+    } catch (e) { log('could not keep the profile: ' + e); }
+}
+
 /** Reload the page and open `command` there. */
 function reloadTo(command, why) {
     busy = true;
     log(`${why}: reloading to ${describe(command)}`);
+    keepProfileThroughReload();
     try {
         window.localStorage[PENDING_KEY] = JSON.stringify({ command, at: Date.now() });
     } catch (e) { }
