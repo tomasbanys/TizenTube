@@ -373,6 +373,8 @@ function resumeAfterReload() {
     } catch (e) { return; }
     if (!pending || !pending.command || Date.now() - pending.at > PENDING_MAX_AGE_MS) return;
     if (!enabled()) return;
+    // Tells the startup code (ui.js) not to reload the home page over the reopened video.
+    window.__ttResumingVideo = true;
     const ready = () => window._yttv && Object.values(window._yttv)
         .some(v => v && v.instance && typeof v.instance.resolveCommand === 'function');
     const target = pending.command.watchEndpoint.startTimeSeconds;
@@ -389,8 +391,9 @@ function resumeAfterReload() {
                 try { video.currentTime = target; } catch (e) { }
                 seeks++;
             }
-            // Keep watching briefly: YouTube can apply its own start time after ours.
-            if (seeks < 3 && Date.now() - started < 15000) setTimeout(check, 100);
+            // Seek once only: the TV lands on a keyframe a few seconds early, and seeking
+            // again to correct that made it jump back and freeze (TV test).
+            if (seeks < 1 && Date.now() - started < 15000) setTimeout(check, 100);
         };
         check();
     };
