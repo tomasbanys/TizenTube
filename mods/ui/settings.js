@@ -426,6 +426,21 @@ export default function modernUI(update, parameters) {
                     value: 'enableResumeFixDebug'
                 },
                 {
+                    name: t('settings.options.videoPlayer.options.resumeFixMode.title'),
+                    icon: 'SETTINGS',
+                    value: null,
+                    menuId: 'tt-resume-fix-mode',
+                    menuHeader: {
+                        title: t('settings.options.videoPlayer.options.resumeFixMode.title'),
+                        subtitle: t('settings.options.videoPlayer.options.resumeFixMode.subtitle'),
+                    },
+                    options: ['restart', 'closeOnBlur'].map((m) => ({
+                        name: t('settings.options.videoPlayer.options.resumeFixMode.' + m),
+                        key: 'resumeFixMode',
+                        value: m
+                    }))
+                },
+                {
                     name: t('settings.options.videoPlayer.options.hideRelatedVideosPlayer'),
                     icon: 'VISIBILITY_OFF',
                     value: 'hideRelatedVideosPlayer'

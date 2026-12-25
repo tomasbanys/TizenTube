@@ -112,7 +112,13 @@
                     "qualityAuto": "Auto",
                     "hideRelatedVideosPlayer": "Hide Related Videos",
                     "resumeFix": "Keep playing after switching apps",
-                    "resumeFixDebug": "Show resume fix debug log"
+                    "resumeFixDebug": "Show resume fix debug log",
+                    "resumeFixMode": {
+                        "title": "When switching apps",
+                        "subtitle": "What the resume fix does when you open the app list or switch apps during a video",
+                        "restart": "Keep playing; restart the player only if it gets stuck",
+                        "closeOnBlur": "Close the video, reopen it on return"
+                    }
                 }
             },
             "time": {

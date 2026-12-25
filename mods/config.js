@@ -74,6 +74,7 @@ const defaultConfig = {
   // Reopen the open video after switching apps (Tizen 5 frozen-video fix). Off by default.
   enableResumeFix: true,
   enableResumeFixDebug: false,
+  resumeFixMode: 'restart',
 };
 
 let localConfig;

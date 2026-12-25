@@ -36,6 +36,12 @@ let lastReturnAt = 0;
 let busy = false;             // a reopen is in progress
 
 const enabled = () => configRead('enableResumeFix') === true;
+// 'restart' (default): leave the video alone when the Home bar / app list opens; on return,
+//   if it is stuck, restart the player and reopen the video at its second; if that does not
+//   get it moving, reload the app and reopen it there.
+// 'closeOnBlur' (the earlier behaviour): close the video when the Home bar opens, reopen on return.
+const mode = () => (configRead('resumeFixMode') === 'closeOnBlur' ? 'closeOnBlur' : 'restart');
+let wentAwayFlag = false;     // restart mode: a blur/hide happened since the last return
 
 // ---------- on-screen log (test build) ----------
 let panel = null;
@@ -192,6 +198,11 @@ function wentAway(reason) {
     const open = playerOpen();
     log(`away (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
     log('  ' + diag());
+    if (enabled() && mode() === 'restart') {
+        // Keep the video open; just note where it was, so a stuck player can be restarted there.
+        wentAwayFlag = true;
+        return;
+    }
     // Hiding signals arrive only on return, when it is too late; only the live blur can prevent.
     if (!enabled() || !open || reason !== 'blur' || !first) return;
     const now = currentVideo();
@@ -254,6 +265,8 @@ function cameBack(reason) {
     log('  ' + diag());
     if (busy) return;
 
+    if (mode() === 'restart') { restartIfStuck(mine); return; }
+
     // 1) We closed the video on blur: open it again where it was, unless another blur
     //    comes first (the Home bar refocuses once before the real switch).
     if (backedOut) {
@@ -291,6 +304,38 @@ function cameBack(reason) {
     expectPlaying(1000, NaN,
         t => { log(`video moving at ${Math.floor(t)}s: nothing to do`); busy = false; },
         (v, t) => reloadTo(command, `stuck (t=${Number.isFinite(t) ? t.toFixed(1) : '-'})`));
+}
+
+/**
+ * Restart mode, on return. Only after a real blur/hide (a slow video start can look like a
+ * suspended page). If the video is still moving, nothing to do. Otherwise:
+ *  1) restart the player: close the video and open it again at the saved second;
+ *  2) if it still does not move, reload the app and reopen it there.
+ */
+function restartIfStuck(mine) {
+    if (!wentAwayFlag) return;
+    wentAwayFlag = false;
+    if (!lastWatch || !playerOpen()) return;
+    const command = lastWatch.command;
+    busy = true;
+    const video = document.querySelector('video');
+    if (video && video.paused && Number(video.currentTime) > 0.05) {
+        try { const p = video.play(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
+    }
+    expectPlaying(1000, NaN,
+        t => { log(`video moving at ${Math.floor(t)}s: nothing to do`); busy = false; },
+        (v, t) => {
+            if (mine !== epoch) { busy = false; return; }
+            log(`stuck on return (t=${Number.isFinite(t) ? t.toFixed(1) : '-'}): restarting the player at ${describe(command)}`);
+            try { resolveCommand({ signalAction: { signal: 'HISTORY_BACK' } }); } catch (e) { log('back failed: ' + e); }
+            setTimeout(() => {
+                if (mine !== epoch || away || document.hidden) { busy = false; return; }
+                try { resolveCommand(command); } catch (e) { log('reopen failed: ' + e); }
+                expectPlaying(3000, command.watchEndpoint.startTimeSeconds,
+                    t2 => { log(`player restarted, playing at ${Math.floor(t2)}s`); busy = false; },
+                    (v2, t2) => reloadTo(command, `player restart did not help (t=${Number.isFinite(t2) ? t2.toFixed(1) : '-'})`));
+            }, 1500);
+        });
 }
 
 /** After a fallback reload: open the video that was playing, once YouTube is ready. */
