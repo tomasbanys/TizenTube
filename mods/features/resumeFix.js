@@ -204,6 +204,8 @@ function wentAway(reason) {
         // app came to the front, which leaves the video frozen until the page reloads.
         wentAwayFlag = true;
         if (reason !== 'blur') hiddenAway = true;
+        // Take the cover picture now, while the video still shows a frame; on return it is frozen.
+        if (first && open) { const c = bestCommand(); if (c) saveSnapshot(c, false); }
         return;
     }
     // Hiding signals arrive only on return, when it is too late; only the live blur can prevent.
@@ -245,7 +247,7 @@ function keepProfileThroughReload() {
  * TV allows reading it, otherwise the video's thumbnail.
  */
 const SNAPSHOT_KEY = 'tt-resume-snapshot';
-function saveSnapshot(command) {
+function saveSnapshot(command, keepEarlierFrame = true) {
     const videoId = command.watchEndpoint.videoId;
     let image = `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`;
     try {
@@ -263,6 +265,14 @@ function saveSnapshot(command) {
             if (lit > 5) image = canvas.toDataURL('image/jpeg', 0.7);
         }
     } catch (e) { log('snapshot: ' + e); }
+    if (!image.startsWith('data:') && keepEarlierFrame) {
+        // A frame taken when leaving beats the thumbnail: keep it if it is of this video.
+        try {
+            const old = JSON.parse(window.localStorage[SNAPSHOT_KEY] || 'null');
+            if (old && old.videoId === videoId && String(old.image).startsWith('data:')
+                && Date.now() - old.at < PENDING_MAX_AGE_MS) { log('snapshot: keeping the frame from leaving'); return; }
+        } catch (e) { }
+    }
     try {
         window.localStorage[SNAPSHOT_KEY] = JSON.stringify({ image, videoId, at: Date.now() });
     } catch (e) { log('snapshot not saved: ' + e); }
