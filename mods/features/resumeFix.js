@@ -393,8 +393,15 @@ function restartIfStuck(mine, reason) {
         if (realSwitch) { staleAfterSwitch = true; log(`back from another app (${reason}) with no video open`); }
         return;
     }
-    if (!lastWatch) return;
-    const command = lastWatch.command;
+    // Reopen the video that is open now; the last one seen playing only if it is the same video
+    // (a video opened just before the switch may not have played yet).
+    const now = currentVideo();
+    let command = lastWatch && lastWatch.command;
+    if (now && (!command || command.watchEndpoint.videoId !== now.videoId)) {
+        command = watchCommand(now.time, now.videoId);
+        if (command && !(now.time >= 1)) delete command.watchEndpoint.startTimeSeconds;
+    }
+    if (!command) return;
     const video = document.querySelector('video');
     if (realSwitch && (!video || video.paused)) {
         reloadTo(command, `back from another app (${reason}), video frozen`);
