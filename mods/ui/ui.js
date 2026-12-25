@@ -229,7 +229,8 @@ function execute_once_dom_loaded() {
     }, 2000);
   }
 
-  if (configRead('reloadHomeOnStartup')) {
+  // After the resume fix reloaded the page to reopen a video, don't reload home over it.
+  if (configRead('reloadHomeOnStartup') && !window.__ttResumingVideo) {
     if (configRead('launchToOnStartup')) {
       resolveCommand(JSON.parse(configRead('launchToOnStartup')));
     } else {
