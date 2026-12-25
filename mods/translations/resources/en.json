@@ -116,7 +116,7 @@
                     "resumeFixMode": {
                         "title": "When switching apps",
                         "subtitle": "What the resume fix does when you open the app list or switch apps during a video",
-                        "restart": "Keep playing; restart the player only if it gets stuck",
+                        "restart": "Keep playing; reload the app if the video is frozen on return",
                         "closeOnBlur": "Close the video, reopen it on return"
                     }
                 }

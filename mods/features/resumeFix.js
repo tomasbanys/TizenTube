@@ -42,6 +42,7 @@ const enabled = () => configRead('enableResumeFix') === true;
 // 'closeOnBlur' (the earlier behaviour): close the video when the Home bar opens, reopen on return.
 const mode = () => (configRead('resumeFixMode') === 'closeOnBlur' ? 'closeOnBlur' : 'restart');
 let wentAwayFlag = false;     // restart mode: a blur/hide happened since the last return
+let hiddenAway = false;       // restart mode: the page was hidden (a real app switch, not just the app list)
 
 // ---------- on-screen log (test build) ----------
 let panel = null;
@@ -199,8 +200,10 @@ function wentAway(reason) {
     log(`away (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
     log('  ' + diag());
     if (enabled() && mode() === 'restart') {
-        // Keep the video open; just note where it was, so a stuck player can be restarted there.
+        // Keep the video open; just note where it was. A hide (not a plain blur) means another
+        // app came to the front, which leaves the video frozen until the page reloads.
         wentAwayFlag = true;
+        if (reason !== 'blur') hiddenAway = true;
         return;
     }
     // Hiding signals arrive only on return, when it is too late; only the live blur can prevent.
@@ -265,7 +268,7 @@ function cameBack(reason) {
     log('  ' + diag());
     if (busy) return;
 
-    if (mode() === 'restart') { restartIfStuck(mine); return; }
+    if (mode() === 'restart') { restartIfStuck(mine, reason); return; }
 
     // 1) We closed the video on blur: open it again where it was, unless another blur
     //    comes first (the Home bar refocuses once before the real switch).
@@ -307,34 +310,36 @@ function cameBack(reason) {
 }
 
 /**
- * Restart mode, on return. Only after a real blur/hide (a slow video start can look like a
- * suspended page). If the video is still moving, nothing to do. Otherwise:
- *  1) restart the player: close the video and open it again at the saved second;
- *  2) if it still does not move, reload the app and reopen it there.
+ * Restart mode, on return (only after a real blur/hide: a slow video start can look like a
+ * suspended page).
+ *  - Back from another app (the page was hidden or suspended): the TV leaves video playback
+ *    blocked for the whole page. TV tests 2026-12-25: play(), stopVideo + loadVideoById, a new
+ *    <video> element and closing/reopening the video all stay frozen; only a page reload helps.
+ *    So reload at once and reopen the video at its second.
+ *  - Back from the app list only (a blur): the video normally keeps playing. Check it is
+ *    moving; if not, reload as well.
  */
-function restartIfStuck(mine) {
+function restartIfStuck(mine, reason) {
     if (!wentAwayFlag) return;
+    const realSwitch = hiddenAway || reason !== 'focus';
     wentAwayFlag = false;
+    hiddenAway = false;
     if (!lastWatch || !playerOpen()) return;
     const command = lastWatch.command;
-    busy = true;
     const video = document.querySelector('video');
+    if (realSwitch && (!video || video.paused)) {
+        reloadTo(command, `back from another app (${reason}), video frozen`);
+        return;
+    }
+    busy = true;
     if (video && video.paused && Number(video.currentTime) > 0.05) {
         try { const p = video.play(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
     }
-    expectPlaying(1000, NaN,
+    expectPlaying(realSwitch ? 0 : 1000, NaN,
         t => { log(`video moving at ${Math.floor(t)}s: nothing to do`); busy = false; },
         (v, t) => {
             if (mine !== epoch) { busy = false; return; }
-            log(`stuck on return (t=${Number.isFinite(t) ? t.toFixed(1) : '-'}): restarting the player at ${describe(command)}`);
-            try { resolveCommand({ signalAction: { signal: 'HISTORY_BACK' } }); } catch (e) { log('back failed: ' + e); }
-            setTimeout(() => {
-                if (mine !== epoch || away || document.hidden) { busy = false; return; }
-                try { resolveCommand(command); } catch (e) { log('reopen failed: ' + e); }
-                expectPlaying(3000, command.watchEndpoint.startTimeSeconds,
-                    t2 => { log(`player restarted, playing at ${Math.floor(t2)}s`); busy = false; },
-                    (v2, t2) => reloadTo(command, `player restart did not help (t=${Number.isFinite(t2) ? t2.toFixed(1) : '-'})`));
-            }, 1500);
+            reloadTo(command, `stuck on return (t=${Number.isFinite(t) ? t.toFixed(1) : '-'})`);
         });
 }
 
@@ -367,7 +372,7 @@ function resumeAfterReload() {
                     }
                     busy = false;
                 }, 8000);
-            }, 1500);
+            }, 500);
             return;
         }
         if (++tries < 60) setTimeout(attempt, 500);
