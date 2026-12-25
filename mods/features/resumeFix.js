@@ -375,28 +375,40 @@ function resumeAfterReload() {
     if (!enabled()) return;
     const ready = () => window._yttv && Object.values(window._yttv)
         .some(v => v && v.instance && typeof v.instance.resolveCommand === 'function');
+    const target = pending.command.watchEndpoint.startTimeSeconds;
+    // YouTube may start from its own saved progress (TV test: 165 s instead of 208 s), so put
+    // the video at the saved time as soon as it has loaded, before its first frame shows.
+    const seekWhenLoaded = () => {
+        if (!(target > 0)) return;
+        const started = Date.now();
+        let seeks = 0;
+        const check = () => {
+            const video = document.querySelector('video');
+            if (video && video.readyState >= 1 && Math.abs(Number(video.currentTime) - target) > 3) {
+                log(`after reload: at ${Math.floor(Number(video.currentTime))}s, seeking to ${target}s`);
+                try { video.currentTime = target; } catch (e) { }
+                seeks++;
+            }
+            // Keep watching briefly: YouTube can apply its own start time after ours.
+            if (seeks < 3 && Date.now() - started < 15000) setTimeout(check, 100);
+        };
+        check();
+    };
     let tries = 0;
     const attempt = () => {
         if (ready()) {
+            log('after reload: reopening ' + describe(pending.command));
+            busy = true;
+            try { resolveCommand(pending.command); } catch (e) { log('reopen failed: ' + e); }
+            seekWhenLoaded();
             setTimeout(() => {
-                log('after reload: reopening ' + describe(pending.command));
-                busy = true;
-                try { resolveCommand(pending.command); } catch (e) { log('reopen failed: ' + e); }
-                setTimeout(() => {
-                    const video = document.querySelector('video');
-                    log(`after reload: video=${video ? 'yes' : 'no'} t=${video ? Number(video.currentTime).toFixed(1) : '-'} paused=${video ? video.paused : '-'}`);
-                    // YouTube may start from its own saved progress (TV test: 165 s instead of 208 s).
-                    const target = pending.command.watchEndpoint.startTimeSeconds;
-                    if (video && target > 0 && Math.abs(Number(video.currentTime) - target) > 5) {
-                        log(`after reload: seeking to ${target}s`);
-                        try { video.currentTime = target; } catch (e) { }
-                    }
-                    busy = false;
-                }, 8000);
-            }, 500);
+                const video = document.querySelector('video');
+                log(`after reload: video=${video ? 'yes' : 'no'} t=${video ? Number(video.currentTime).toFixed(1) : '-'} paused=${video ? video.paused : '-'}`);
+                busy = false;
+            }, 8000);
             return;
         }
-        if (++tries < 60) setTimeout(attempt, 500);
+        if (++tries < 300) setTimeout(attempt, 100);
     };
     attempt();
 }
