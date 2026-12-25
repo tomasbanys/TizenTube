@@ -424,17 +424,18 @@ function resumeAfterReload() {
     const seekWhenLoaded = () => {
         if (!(target > 0)) return;
         const started = Date.now();
-        let seeks = 0;
         const check = () => {
             const video = document.querySelector('video');
-            if (video && video.readyState >= 1 && Math.abs(Number(video.currentTime) - target) > 3) {
+            if (!video || video.readyState < 1) {
+                if (Date.now() - started < 15000) setTimeout(check, 100);
+                return;
+            }
+            // Decide once, when the video's details have loaded: later the video has played on
+            // and would look "far" from the saved time (TV test: it jumped back 5 s).
+            if (Math.abs(Number(video.currentTime) - target) > 3) {
                 log(`after reload: at ${Math.floor(Number(video.currentTime))}s, seeking to ${target}s`);
                 try { video.currentTime = target; } catch (e) { }
-                seeks++;
             }
-            // Seek once only: the TV lands on a keyframe a few seconds early, and seeking
-            // again to correct that made it jump back and freeze (TV test).
-            if (seeks < 1 && Date.now() - started < 15000) setTimeout(check, 100);
         };
         check();
     };
