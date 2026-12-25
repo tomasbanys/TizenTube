@@ -1,0 +1,24 @@
+{
+  "name": "tizentube-resume-fix",
+  "appName": "TizenTube (resume fix)",
+  "version": "1.15.2",
+  "description": "TizenTube with a fix for videos freezing after switching apps on Tizen 5 TVs (unofficial fork). No casting service of its own: the official TizenTube module provides it.",
+  "packageType": "mods",
+  "websiteURL": "https://youtube.com/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8085%2Fdial%2Fapps%2FYouTube",
+  "main": "dist/userScript.js",
+  "author": "Reis Can",
+  "keys": [
+    "MediaPlayPause",
+    "MediaPlay",
+    "MediaPause",
+    "MediaStop",
+    "MediaFastForward",
+    "MediaRewind",
+    "MediaTrackNext",
+    "MediaTrackPrevious"
+  ],
+  "repository": {
+    "url": "https://github.com/tomasbanys/TizenTube"
+  },
+  "license": "GPL-3.0-only"
+}
