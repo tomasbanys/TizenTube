@@ -43,6 +43,7 @@ const enabled = () => configRead('enableResumeFix') === true;
 const mode = () => (configRead('resumeFixMode') === 'closeOnBlur' ? 'closeOnBlur' : 'restart');
 let wentAwayFlag = false;     // restart mode: a blur/hide happened since the last return
 let hiddenAway = false;       // restart mode: the page was hidden (a real app switch, not just the app list)
+let pausedWhenLeft = false;   // the video was paused (by the user) when the app lost focus
 let staleAfterSwitch = false; // restart mode: back from another app with no video open; the next video may freeze
 
 // ---------- on-screen log (test build) ----------
@@ -109,6 +110,8 @@ function currentVideo() {
         const data = player && player.getVideoData && player.getVideoData();
         // A watch page whose URL carries no v= (it happens): take the id from the player.
         if (!videoId && (window.location.hash || '').indexOf('/watch') !== -1 && data && data.video_id) videoId = data.video_id;
+        // Shorts play on their own page, without v= in a /watch URL: take the id from the player.
+        if (!videoId && /shorts|reel/i.test(window.location.hash || '') && data && data.video_id) videoId = data.video_id;
     } catch (e) { }
     try { if (player && player.getCurrentTime) time = Number(player.getCurrentTime()); } catch (e) { }
     try {
@@ -197,6 +200,7 @@ function wentAway(reason) {
     const first = !away;
     away = true;
     remember();
+    if (first) { const v = currentVideo(); pausedWhenLeft = !!(v && !v.playing); }
     const open = playerOpen();
     log(`away (${reason}) player=${open ? 'open' : 'closed'} saved=${lastWatch ? describe(lastWatch.command) : 'none'}`);
     log('  ' + diag());
@@ -283,11 +287,17 @@ function saveSnapshot(command, keepEarlierFrame = true) {
 /** Reload the page and open `command` there. */
 function reloadTo(command, why) {
     busy = true;
+    // Without a network the reload would end on an error page: wait until it is back.
+    if (navigator.onLine === false) {
+        log(`${why}: offline, reloading when the network is back`);
+        window.addEventListener('online', () => reloadTo(command, why + ' (network back)'), { once: true });
+        return;
+    }
     log(`${why}: reloading to ${describe(command)}`);
     keepProfileThroughReload();
     saveSnapshot(command);
     try {
-        window.localStorage[PENDING_KEY] = JSON.stringify({ command, at: Date.now() });
+        window.localStorage[PENDING_KEY] = JSON.stringify({ command, at: Date.now(), paused: pausedWhenLeft });
     } catch (e) { }
     window.location.reload();
 }
@@ -470,6 +480,21 @@ function resumeAfterReload() {
         };
         check();
     };
+    // It was paused when the user left: pause it again once it starts, at the right spot.
+    const pauseWhenPlaying = () => {
+        if (!pending.paused) return;
+        const started = Date.now();
+        const check = () => {
+            const video = document.querySelector('video');
+            if (video && !video.paused && video.readyState >= 2) {
+                log('after reload: pausing again (paused when left)');
+                try { video.pause(); } catch (e) { }
+                return;
+            }
+            if (Date.now() - started < 20000) setTimeout(check, 100);
+        };
+        check();
+    };
     let tries = 0;
     const attempt = () => {
         if (ready()) {
@@ -477,6 +502,7 @@ function resumeAfterReload() {
             busy = true;
             try { resolveCommand(pending.command); } catch (e) { log('reopen failed: ' + e); }
             seekWhenLoaded();
+            pauseWhenPlaying();
             setTimeout(() => {
                 const video = document.querySelector('video');
                 log(`after reload: video=${video ? 'yes' : 'no'} t=${video ? Number(video.currentTime).toFixed(1) : '-'} paused=${video ? video.paused : '-'}`);
