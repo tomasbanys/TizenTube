@@ -239,11 +239,42 @@ function keepProfileThroughReload() {
     } catch (e) { log('could not keep the profile: ' + e); }
 }
 
+/**
+ * Keep a still picture of the video for the cover shown while the page reloads
+ * (localStorage 'tt-resume-snapshot': { image, videoId, at }). The current frame when the
+ * TV allows reading it, otherwise the video's thumbnail.
+ */
+const SNAPSHOT_KEY = 'tt-resume-snapshot';
+function saveSnapshot(command) {
+    const videoId = command.watchEndpoint.videoId;
+    let image = `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`;
+    try {
+        const video = document.querySelector('video');
+        if (video && video.videoWidth > 0) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 960;
+            canvas.height = Math.round(960 * video.videoHeight / video.videoWidth) || 540;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            // The TV may draw video on its own plane and give an all-black frame: check a few pixels.
+            const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            let lit = 0;
+            for (let i = 0; i < px.length; i += 4 * 997) if (px[i] + px[i + 1] + px[i + 2] > 48) lit++;
+            if (lit > 5) image = canvas.toDataURL('image/jpeg', 0.7);
+        }
+    } catch (e) { log('snapshot: ' + e); }
+    try {
+        window.localStorage[SNAPSHOT_KEY] = JSON.stringify({ image, videoId, at: Date.now() });
+    } catch (e) { log('snapshot not saved: ' + e); }
+    log('snapshot: ' + (image.startsWith('data:') ? 'frame' : 'thumbnail'));
+}
+
 /** Reload the page and open `command` there. */
 function reloadTo(command, why) {
     busy = true;
     log(`${why}: reloading to ${describe(command)}`);
     keepProfileThroughReload();
+    saveSnapshot(command);
     try {
         window.localStorage[PENDING_KEY] = JSON.stringify({ command, at: Date.now() });
     } catch (e) { }
