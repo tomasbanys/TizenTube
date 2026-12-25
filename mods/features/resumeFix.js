@@ -43,6 +43,7 @@ const enabled = () => configRead('enableResumeFix') === true;
 const mode = () => (configRead('resumeFixMode') === 'closeOnBlur' ? 'closeOnBlur' : 'restart');
 let wentAwayFlag = false;     // restart mode: a blur/hide happened since the last return
 let hiddenAway = false;       // restart mode: the page was hidden (a real app switch, not just the app list)
+let staleAfterSwitch = false; // restart mode: back from another app with no video open; the next video may freeze
 
 // ---------- on-screen log (test build) ----------
 let panel = null;
@@ -144,7 +145,7 @@ function watchCommand(time, videoId) {
 }
 
 function describe(command) {
-    return `${command.watchEndpoint.videoId}@${command.watchEndpoint.startTimeSeconds}s`;
+    return `${command.watchEndpoint.videoId}@${command.watchEndpoint.startTimeSeconds || 0}s`;
 }
 
 /** One line of what the page sees, for the test panel. */
@@ -386,7 +387,13 @@ function restartIfStuck(mine, reason) {
     const realSwitch = hiddenAway || reason !== 'focus';
     wentAwayFlag = false;
     hiddenAway = false;
-    if (!lastWatch || !playerOpen()) return;
+    if (!playerOpen()) {
+        // No video open now, but the TV's player is likely broken until a reload: check the
+        // next video that opens (see checkAfterSwitch).
+        if (realSwitch) { staleAfterSwitch = true; log(`back from another app (${reason}) with no video open`); }
+        return;
+    }
+    if (!lastWatch) return;
     const command = lastWatch.command;
     const video = document.querySelector('video');
     if (realSwitch && (!video || video.paused)) {
@@ -403,6 +410,23 @@ function restartIfStuck(mine, reason) {
             if (mine !== epoch) { busy = false; return; }
             reloadTo(command, `stuck on return (t=${Number.isFinite(t) ? t.toFixed(1) : '-'})`);
         });
+}
+
+/**
+ * After a return from another app with no video open, the first video opened freezes like one
+ * left open (user report and TV log 2026-12-25). When one opens, reload the page into it.
+ */
+function checkAfterSwitch() {
+    if (!staleAfterSwitch || busy || away || !playerOpen()) return;
+    staleAfterSwitch = false;
+    // The TV test log showed this video stuck at 0:00 as expected: reload into it straight away,
+    // behind the cover, instead of waiting to see it freeze.
+    const now = currentVideo();
+    const command = now && watchCommand(now.time, now.videoId);
+    if (!command) return;
+    // It has not played yet: let YouTube choose where to start it (its saved progress).
+    if (!(now.time >= 1)) delete command.watchEndpoint.startTimeSeconds;
+    reloadTo(command, 'first video after the switch');
 }
 
 /** After a fallback reload: open the video that was playing, once YouTube is ready. */
@@ -473,7 +497,7 @@ setInterval(() => {
     const gap = now - lastBeat;
     lastBeat = now;
     if (gap > GAP_MS) cameBack(`suspended ${Math.round(gap / 1000)}s`);
-    else remember();
+    else { remember(); if (enabled() && mode() === 'restart') checkAfterSwitch(); }
 }, HEARTBEAT_MS);
 
 resumeAfterReload();
